@@ -440,6 +440,40 @@ def _any_live_session_claims_key(target: str) -> bool:
     return False
 
 
+def _stored_key_held_by_other_profile(target: str, own_home) -> bool:
+    """True if another served profile's store already holds a session row for ``target``.
+
+    Stored ids are timestamps minted per backend, not per profile, so the id of a conversation that lives in
+    profile A's store means A's conversation wherever a client names it. Materializing the same id in profile B's
+    store (a client resumes a minted key under another profile once A's live record is gone) leaves one id in two
+    stores, and every id-keyed route (delegation completions, notices, handoffs) then reaches both. Read-only
+    probe of each store file: nothing is opened for writing, created or migrated; an unreadable store answers no.
+    """
+    import sqlite3
+    from pathlib import Path
+
+    from persistence_assembly import profile_scope, store_location
+    from tui_gateway.launch_profile_policy import _servable_profile_homes
+
+    own = Path(own_home).resolve()
+    for home in _servable_profile_homes():
+        if Path(home).resolve() == own:
+            continue
+        path = store_location(profile_scope(home=Path(home)))
+        if path is None or not path.is_file():
+            continue
+        try:
+            conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)
+            try:
+                if conn.execute("SELECT 1 FROM sessions WHERE id = ?", (target,)).fetchone():
+                    return True
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+    return False
+
+
 def _with_checkpoints(session, fn):
     """``fn(mgr, cwd)`` under the session's profile scope: the store is ``<profile home>/checkpoints``
     (``_resolve_checkpoint_base`` reads the bound HERMES_HOME), the one the session's turns wrote to."""

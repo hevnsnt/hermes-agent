@@ -160,3 +160,18 @@ def test_resume_minted_key_claimed_by_other_profile_fails_closed(real_db):
 )
 def test_is_server_minted_key_shape(value, expected):
     assert server._is_server_minted_key(value) is expected
+
+def test_resume_minted_key_held_by_another_profile_store_is_not_duplicated(real_db, monkeypatch, tmp_path):
+    """The id already lives in another served profile's store (its live record is gone): resuming it under this
+    profile must not write a second row, or every id-keyed route reaches both conversations."""
+    other_home = tmp_path.parent / f"{tmp_path.name}-other-profile"
+    other_home.mkdir()
+    other = open_persistence(profile_scope(home=other_home))
+    seed_session(other, MINTED_KEY, "tui", model="test-model")
+    other.close()
+    monkeypatch.setattr("tui_gateway.launch_profile_policy._servable_profile_homes", lambda: {tmp_path, other_home})
+
+    resp = _resume(session_id=MINTED_KEY)
+
+    assert resp["error"]["code"] == 4007
+    assert session_row(real_db, MINTED_KEY) is None
