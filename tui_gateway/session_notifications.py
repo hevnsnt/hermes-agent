@@ -46,9 +46,38 @@ def _notif_resolve_event_key(evt_key: str, session: dict | None = None) -> str:
         return evt_key
 
 
+def _notif_session_profile_key(session: dict) -> str:
+    """Home key of the profile ``session`` runs under (``profile_home`` None = the launch profile)."""
+    from hermes_constants import hermes_home_key
+    return hermes_home_key(session.get("profile_home") or _hermes_home)
+
+
+def _notif_event_from_other_profile(session: dict, evt: dict) -> bool:
+    """True when ``evt`` names the profile that dispatched it and that is not ``session``'s. Stored session ids are
+    timestamps that can exist in several profiles' stores, so a matching ``session_key`` proves nothing across
+    profiles: only (profile, key) identifies the conversation. Events without the stamp (process notifications,
+    rows written by older builds) keep the key-only routing."""
+    origin = str(evt.get("origin_profile_key") or "")
+    return bool(origin) and origin != _notif_session_profile_key(session)
+
+
+def _notif_origin_profile_session_owns(session: dict, evt: dict) -> bool:
+    """True when a live session on the profile that dispatched ``evt`` provably owns it."""
+    origin = str(evt.get("origin_profile_key") or "")
+    candidates = _notif_locked_sessions(
+        lambda ss: [(other_sid, other) for other_sid, other in ss.items()
+                    if other is not session and not other.get("_finalized")
+                    and _notif_session_profile_key(other) == origin],
+        [])
+    return any(_session_owns_notification_event(other_sid, other, evt) for other_sid, other in candidates)
+
+
 def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict) -> bool:
     """True if ``evt`` is owned by a *different* live session. Background completions carry the ``session_key`` of the
     session that started the work; async delegation completions also carry ``origin_ui_session_id`` (the live TUI tab)."""
+    if _notif_event_from_other_profile(session, evt):
+        # Never ours, whatever the key says: it waits for a live owner on the dispatching profile, or is dropped.
+        return _notif_origin_profile_session_owns(session, evt)
     evt_ui_sid = str(evt.get("origin_ui_session_id") or "")
     if evt_ui_sid:
         if evt_ui_sid == str(sid or "") and not session.get("_finalized"):
@@ -94,7 +123,7 @@ def _notif_other_profile_session_owns(sid: str, session: dict, evt: dict) -> boo
 def _session_owns_notification_event(sid: str, session: dict, evt: dict) -> bool:
     """True iff *this* session PROVABLY owns ``evt`` (UI origin is this live session, or ``session_key`` raw/compression-
     resolved matches) — the fail-closed gate for addressed notifications, without the orphan-adoption fallback."""
-    if session.get("_finalized"):
+    if session.get("_finalized") or _notif_event_from_other_profile(session, evt):
         return False
     # A completion replayed at process start has no in-process owner. A matching
     # persisted key alone can belong to a detached runtime whose old lease survived;
@@ -704,6 +733,10 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
             time.sleep(0.1)
         return True
     if not owned and _notification_event_requires_owner(evt) and not _session_owns_notification_event(sid, session, evt):
+        if _notif_event_from_other_profile(session, evt):
+            logger.warning("Not delivering %s notification %s to session %s of profile %s: it was dispatched by profile %s",
+                           evt_type, evt.get("delegation_id") or evt.get("session_id") or "", sid,
+                           _notif_session_profile_key(session), evt.get("origin_profile_key"))
         _notif_unowned_event(sid, evt, deferred)
         return True
     if evt_type == "completion" and registry.is_completion_consumed(evt.get("session_id", "")):

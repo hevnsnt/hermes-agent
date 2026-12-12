@@ -709,7 +709,11 @@ def _resume_locate(ctx: _Resume) -> dict | None:
         _resume_adopt_stranded(ctx)
     if not ctx.found and not ctx.lazy and _is_server_minted_key(ctx.target) \
             and not _any_live_session_claims_key(ctx.target):
-        _resume_materialize_minted(ctx)
+        if _stored_key_held_by_other_profile(ctx.target, ctx.profile_home or _hermes_home):
+            logger.warning("Not materializing minted key %s for profile %s: another profile's store already holds it",
+                           ctx.target, ctx.profile or "launch")
+        else:
+            _resume_materialize_minted(ctx)
     return None if ctx.found else _err(ctx.rid, 4007, "session not found")
 
 

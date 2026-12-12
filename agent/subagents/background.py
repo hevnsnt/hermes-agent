@@ -152,6 +152,13 @@ def _capture_routing_origin() -> dict[str, Any]:
         return {}
 
 
+def _origin_profile(home_key: Optional[str]) -> dict[str, str]:
+    """``origin_profile_key`` for an event: the profile home that dispatched the unit. One host process serves
+    many profiles off one completion queue, and stored session ids are timestamps that can exist in several
+    profiles' stores, so a session key alone cannot say whose completion this is."""
+    return {"origin_profile_key": home_key} if home_key else {}
+
+
 def _persist_dispatch(record: dict[str, Any]) -> None:
     if remote := worker_ledger():
         return remote.dispatch(record)
@@ -373,6 +380,8 @@ def _offer_pending(completions, target_queue, *, startup: bool = False) -> int:
                 _startup_replayed.add(delegation_id)
             if isinstance(evt, dict):
                 evt["restored"] = True
+                # The ledger read is this profile's own, so a row written before events carried the stamp still names it.
+                evt.setdefault("origin_profile_key", home)
                 if delegation_id in _startup_replayed:
                     evt["startup_replay"] = True
         target_queue.put(evt)
@@ -1061,6 +1070,7 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         "status": status, **payload, "dispatched_at": dispatched_at, "completed_at": completed_at,
         **({} if is_batch else {"exit_reason": result.get("exit_reason")}),
         **{k: record[k] for k in _ROUTING_KEYS if record.get(k)},
+        **_origin_profile(record.get("_home")),
         **{k: result[k] for k in _STALL_META_KEYS if k in result}}
     return evt, result, silent
 
@@ -1127,7 +1137,8 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
         "goal": snapshot.get("goal", ""), "goals": snapshot.get("goals"), "context": snapshot.get("context"),
         "toolsets": snapshot.get("toolsets"), "role": snapshot.get("role"), "model": snapshot.get("model"),
         "status": "running", "dispatched_at": snapshot.get("dispatched_at") or time.time(), "completed_at": time.time(),
-        **{k: snapshot[k] for k in _ROUTING_KEYS if snapshot.get(k)}}
+        **{k: snapshot[k] for k in _ROUTING_KEYS if snapshot.get(k)},
+        **_origin_profile(snapshot.get("_home"))}
     try:
         process_registry.completion_queue.put(evt)
     except Exception as exc:  # pragma: no cover
